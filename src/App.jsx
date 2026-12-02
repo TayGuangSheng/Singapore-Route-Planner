@@ -5,17 +5,22 @@ import AddressAutocomplete from './components/AddressAutocomplete.jsx';
 import MapView from './components/MapView.jsx';
 import RouteList from './components/RouteList.jsx';
 import SavedLocations from './components/SavedLocations.jsx';
+import HelpPanel from './components/HelpPanel.jsx';
+import OnboardingPrompt from './components/OnboardingPrompt.jsx';
 import UiIcon from './components/UiIcon.jsx';
 import { translations, getInitialLanguage, LANGUAGE_STORAGE_KEY } from './i18n.js';
-import { geocodeLocation, getDistanceMatrix, getRouteDetails } from './services/oneMap.js';
+import { geocodeLocation, getDistanceMatrix, getRouteDetails, mapWithConcurrency } from './services/oneMap.js';
 import { setupAdMobBanner } from './services/adMob.js';
 import { applyTwoOpt, buildNearestNeighborOrder } from './utils/routeOptimization.js';
 import { formatDistance, formatDuration } from './utils/formatters.js';
 
-const MAX_STOPS = 20;
+const MAX_STOPS = 50;
+const GEOCODE_CONCURRENCY = 4;
+const SESSION_STORAGE_KEY = 'route_planner_session';
 const DEFAULT_STOP_MINUTES = 5;
 const DEFAULT_VEHICLE_SPEED_KMH = 30;
 const SAVED_LOCATIONS_STORAGE_KEY = 'route_planner_saved_locations';
+const ONBOARDING_DISMISSED_STORAGE_KEY = 'route_planner_onboarding_dismissed';
 
 const createStopId = () => {
   if (window.crypto?.randomUUID) {
@@ -34,6 +39,23 @@ const normalizeLocationInput = (value) => {
 };
 const normalizeSavedLocationName = (value) => value.replace(/\s+/g, ' ').trim();
 const getFilledStops = (items) => items.filter((stop) => stop.postal.trim());
+const isStandaloneApp = () =>
+  window.matchMedia?.('(display-mode: standalone)').matches || window.navigator?.standalone === true;
+
+const getInstallPlatform = () => {
+  const userAgent = window.navigator?.userAgent || '';
+  const platform = window.navigator?.platform || '';
+  const isIOS =
+    /iphone|ipad|ipod/i.test(userAgent) ||
+    (platform === 'MacIntel' && Number(window.navigator?.maxTouchPoints || 0) > 1);
+  if (isIOS) {
+    return 'ios';
+  }
+  if (/android/i.test(userAgent)) {
+    return 'android';
+  }
+  return 'desktop';
+};
 
 const getInitialSavedLocations = () => {
   try {
@@ -65,6 +87,42 @@ const getInitialSavedLocations = () => {
   }
 };
 
+const loadSession = () => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (error) {
+    return {};
+  }
+};
+const initialSession = loadSession();
+const isLatLng = (value) => Number.isFinite(value?.lat) && Number.isFinite(value?.lng);
+const getInitialStops = () => {
+  const saved = Array.isArray(initialSession.stops) ? initialSession.stops : [];
+  const stops = saved
+    .filter((stop) => stop && typeof stop.postal === 'string')
+    .slice(0, MAX_STOPS)
+    .map((stop) => ({
+      id: typeof stop.id === 'string' && stop.id ? stop.id : createStopId(),
+      postal: stop.postal,
+      resolved: isLatLng(stop.resolved) ? stop.resolved : null
+    }));
+  return stops.length
+    ? stops
+    : [
+        { id: createStopId(), postal: '' },
+        { id: createStopId(), postal: '' }
+      ];
+};
+
+const getInitialOnboardingDismissed = () => {
+  try {
+    return localStorage.getItem(ONBOARDING_DISMISSED_STORAGE_KEY) === 'true';
+  } catch (error) {
+    return false;
+  }
+};
+
 const isNumericOnly = (value) => /^\d+$/.test(value.trim());
 const isValidPostal = (postal) => /^\d{6}$/.test(postal.trim());
 const normalizeStopMinutes = (value) => {
@@ -84,23 +142,46 @@ const normalizeVehicleSpeedKmh = (value) => {
 
 const App = () => {
   const [language, setLanguage] = useState(getInitialLanguage);
-  const [startPostal, setStartPostal] = useState('');
-  const [startLatLng, setStartLatLng] = useState(null);
-  const [endPostal, setEndPostal] = useState('');
+  const [startPostal, setStartPostal] = useState(() =>
+    typeof initialSession.startPostal === 'string' ? initialSession.startPostal : ''
+  );
+  const [startLatLng, setStartLatLng] = useState(() =>
+    isLatLng(initialSession.startLatLng) ? initialSession.startLatLng : null
+  );
+  const [endPostal, setEndPostal] = useState(() =>
+    typeof initialSession.endPostal === 'string' ? initialSession.endPostal : ''
+  );
+  const [endResolved, setEndResolved] = useState(() =>
+    isLatLng(initialSession.endResolved) ? initialSession.endResolved : null
+  );
+  const [resolveProgress, setResolveProgress] = useState(null);
   const [savedLocations, setSavedLocations] = useState(getInitialSavedLocations);
   const [savedLocationName, setSavedLocationName] = useState('');
   const [savedLocationValue, setSavedLocationValue] = useState('');
-  const [defaultStopMinutes, setDefaultStopMinutes] = useState(DEFAULT_STOP_MINUTES);
-  const [vehicleSpeedKmh, setVehicleSpeedKmh] = useState(DEFAULT_VEHICLE_SPEED_KMH);
-  const [stops, setStops] = useState([
-    { id: createStopId(), postal: '' },
-    { id: createStopId(), postal: '' }
-  ]);
-  const [routeData, setRouteData] = useState(null);
+  const [defaultStopMinutes, setDefaultStopMinutes] = useState(() =>
+    Number.isFinite(initialSession.defaultStopMinutes)
+      ? normalizeStopMinutes(initialSession.defaultStopMinutes)
+      : DEFAULT_STOP_MINUTES
+  );
+  const [vehicleSpeedKmh, setVehicleSpeedKmh] = useState(() =>
+    Number.isFinite(initialSession.vehicleSpeedKmh)
+      ? normalizeVehicleSpeedKmh(initialSession.vehicleSpeedKmh)
+      : DEFAULT_VEHICLE_SPEED_KMH
+  );
+  const [stops, setStops] = useState(getInitialStops);
+  const [routeData, setRouteData] = useState(() =>
+    initialSession.routeData && Array.isArray(initialSession.routeData.stops)
+      ? initialSession.routeData
+      : null
+  );
   const [errors, setErrors] = useState([]);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [isOnboardingDismissed, setIsOnboardingDismissed] = useState(getInitialOnboardingDismissed);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null);
+  const [isInstalled, setIsInstalled] = useState(isStandaloneApp);
   const [adMobBannerHeight, setAdMobBannerHeight] = useState(0);
 
   const t = useMemo(() => {
@@ -111,6 +192,41 @@ const App = () => {
   useEffect(() => {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
   }, [language]);
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (event) => {
+      event.preventDefault();
+      if (!isStandaloneApp()) {
+        setDeferredInstallPrompt(event);
+      }
+    };
+    const handleAppInstalled = () => {
+      setIsInstalled(true);
+      setDeferredInstallPrompt(null);
+    };
+    const standaloneQuery = window.matchMedia?.('(display-mode: standalone)');
+    const handleStandaloneChange = () => {
+      setIsInstalled(isStandaloneApp());
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+    if (standaloneQuery?.addEventListener) {
+      standaloneQuery.addEventListener('change', handleStandaloneChange);
+    } else {
+      standaloneQuery?.addListener?.(handleStandaloneChange);
+    }
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+      if (standaloneQuery?.removeEventListener) {
+        standaloneQuery.removeEventListener('change', handleStandaloneChange);
+      } else {
+        standaloneQuery?.removeListener?.(handleStandaloneChange);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cleanup = null;
@@ -147,6 +263,70 @@ const App = () => {
     localStorage.setItem(SAVED_LOCATIONS_STORAGE_KEY, JSON.stringify(savedLocations));
   }, [savedLocations]);
 
+  useEffect(() => {
+    if (isLocating) {
+      return;
+    }
+    const session = {
+      startPostal,
+      startLatLng,
+      endPostal,
+      endResolved,
+      stops,
+      defaultStopMinutes,
+      vehicleSpeedKmh,
+      routeData
+    };
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    } catch (error) {
+      // Storage full (long route geometry): keep everything except the drawn path.
+      try {
+        const lightRoute = routeData ? { ...routeData, routePath: [] } : null;
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ ...session, routeData: lightRoute }));
+      } catch (innerError) {
+        // Ignore; the session just will not be restored.
+      }
+    }
+  }, [startPostal, startLatLng, endPostal, endResolved, stops, defaultStopMinutes, vehicleSpeedKmh, routeData, isLocating]);
+
+  const dismissOnboarding = () => {
+    setIsOnboardingDismissed(true);
+    try {
+      localStorage.setItem(ONBOARDING_DISMISSED_STORAGE_KEY, 'true');
+    } catch (error) {
+      // Ignore storage failures; the guide can still be dismissed for this session.
+    }
+  };
+
+  const handleOpenHelp = () => {
+    dismissOnboarding();
+    setIsSettingsOpen(false);
+    setIsHelpOpen(true);
+  };
+
+  const handleInstall = async () => {
+    dismissOnboarding();
+    if (!deferredInstallPrompt) {
+      setIsSettingsOpen(false);
+      setIsHelpOpen(true);
+      return;
+    }
+
+    const installPrompt = deferredInstallPrompt;
+    setDeferredInstallPrompt(null);
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        setIsInstalled(true);
+        setIsHelpOpen(false);
+      }
+    } catch (error) {
+      setIsHelpOpen(true);
+    }
+  };
+
   const resolveSavedLocationValue = (value) => {
     const normalizedValue = normalizeSavedLocationName(value).toLowerCase();
     if (!normalizedValue) {
@@ -166,16 +346,79 @@ const App = () => {
     setRouteData(null);
   };
 
+  const handleStartSelect = (suggestion) => {
+    if (isLatLng(suggestion)) {
+      setStartLatLng({ lat: suggestion.lat, lng: suggestion.lng });
+    }
+  };
+
   const handleEndChange = (value) => {
     setEndPostal(normalizeLocationInput(value));
+    setEndResolved(null);
     setRouteData(null);
+  };
+
+  const handleEndSelect = (suggestion) => {
+    if (isLatLng(suggestion)) {
+      setEndResolved({ lat: suggestion.lat, lng: suggestion.lng, address: suggestion.address || '' });
+    }
   };
 
   const handleStopChange = (id, value) => {
     setStops((prev) =>
-      prev.map((stop) => (stop.id === id ? { ...stop, postal: normalizeLocationInput(value) } : stop))
+      prev.map((stop) =>
+        stop.id === id ? { ...stop, postal: normalizeLocationInput(value), resolved: null } : stop
+      )
     );
     setRouteData(null);
+  };
+
+  const handleStopSelect = (id, suggestion) => {
+    if (!isLatLng(suggestion)) {
+      return;
+    }
+    setStops((prev) =>
+      prev.map((stop) =>
+        stop.id === id
+          ? {
+              ...stop,
+              resolved: { lat: suggestion.lat, lng: suggestion.lng, address: suggestion.address || '' }
+            }
+          : stop
+      )
+    );
+  };
+
+  const resolveStopsInBackground = async (stopsToResolve) => {
+    if (!stopsToResolve.length) {
+      return;
+    }
+    let done = 0;
+    setResolveProgress({ done, total: stopsToResolve.length });
+    await mapWithConcurrency(stopsToResolve, GEOCODE_CONCURRENCY, async (stop) => {
+      let location = null;
+      try {
+        location = await geocodeLocation(resolveSavedLocationValue(stop.postal));
+      } catch (error) {
+        location = null;
+      }
+      if (location && isLatLng(location)) {
+        setStops((prev) =>
+          prev.map((item) =>
+            item.id === stop.id && item.postal === stop.postal
+              ? {
+                  ...item,
+                  postal: location.address || item.postal,
+                  resolved: { lat: location.lat, lng: location.lng, address: location.address || '' }
+                }
+              : item
+          )
+        );
+      }
+      done += 1;
+      setResolveProgress({ done, total: stopsToResolve.length });
+    });
+    setResolveProgress(null);
   };
 
   const handleDefaultStopTimeChange = (value) => {
@@ -304,20 +547,19 @@ const App = () => {
 
   const handleImportStops = (values, mode = 'replace') => {
     const normalizedValues = values.map((value) => normalizeLocationInput(value)).filter(Boolean);
+    const existingStops = mode === 'append' ? getFilledStops(stops) : [];
+    const availableSlots = Math.max(MAX_STOPS - existingStops.length, 0);
+    const importedStops = normalizedValues.slice(0, availableSlots).map((postal) => ({
+      id: createStopId(),
+      postal,
+      resolved: null
+    }));
+    const nextStops = [...existingStops, ...importedStops];
 
-    setStops((prev) => {
-      const existingStops = mode === 'append' ? getFilledStops(prev) : [];
-      const availableSlots = Math.max(MAX_STOPS - existingStops.length, 0);
-      const importedStops = normalizedValues.slice(0, availableSlots).map((postal) => ({
-        id: createStopId(),
-        postal
-      }));
-      const nextStops = [...existingStops, ...importedStops];
-
-      return nextStops.length ? nextStops : [{ id: createStopId(), postal: '' }];
-    });
+    setStops(nextStops.length ? nextStops : [{ id: createStopId(), postal: '' }]);
     setErrors([]);
     setRouteData(null);
+    resolveStopsInBackground(importedStops);
   };
 
   const handleRemoveStop = (id) => {
@@ -377,11 +619,12 @@ const App = () => {
       return;
     }
 
+    dismissOnboarding();
     setIsOptimizing(true);
 
     try {
       const warningMessages = [];
-      const filledStops = getFilledStops(stops).map((stop) => ({
+      let filledStops = getFilledStops(stops).map((stop) => ({
         ...stop,
         resolvedPostal: resolveSavedLocationValue(stop.postal)
       }));
@@ -404,30 +647,56 @@ const App = () => {
         }
       }
 
-      const stopLocations = [];
-      for (const stop of filledStops) {
-        stopLocations.push(await geocodeLocation(stop.resolvedPostal));
-      }
+      const geocodedStops = await mapWithConcurrency(filledStops, GEOCODE_CONCURRENCY, async (stop) => {
+        if (isLatLng(stop.resolved)) {
+          return { ...stop.resolved, postalMismatch: false };
+        }
+        try {
+          return await geocodeLocation(stop.resolvedPostal);
+        } catch (error) {
+          return null;
+        }
+      });
 
-      const failedStops = stopLocations
-        .map((location, index) => (location ? null : filledStops[index].postal))
-        .filter(Boolean);
+      const failedStops = filledStops.filter((stop, index) => !geocodedStops[index]);
+      const mismatchStops = filledStops.filter((stop, index) => geocodedStops[index]?.postalMismatch);
+      filledStops = filledStops.filter((stop, index) => geocodedStops[index]);
+      const stopLocations = geocodedStops.filter(Boolean);
 
       if (failedStops.length) {
-        setErrors(failedStops.map((postal) => `${t('geocodeFail')}: ${postal}`));
-        setIsOptimizing(false);
-        return;
+        warningMessages.push(`${t('skippedStops')}: ${failedStops.map((stop) => stop.postal).join(', ')}`);
       }
-      const mismatchStops = stopLocations
-        .map((location, index) => (location?.postalMismatch ? filledStops[index].postal : null))
-        .filter(Boolean);
       if (mismatchStops.length) {
-        setErrors(mismatchStops.map((postal) => `${t('postalMismatch')}: ${postal}`));
+        warningMessages.push(`${t('approxPostal')}: ${mismatchStops.map((stop) => stop.postal).join(', ')}`);
+      }
+      if (!filledStops.length && !endPostal.trim()) {
+        setErrors(warningMessages);
         setIsOptimizing(false);
         return;
       }
 
-      const endLocation = endPostal ? await geocodeLocation(resolvedEndPostal) : null;
+      // Remember resolved coordinates so the next optimise is instant.
+      const resolvedById = new Map(
+        filledStops.map((stop, index) => [
+          stop.id,
+          {
+            lat: stopLocations[index].lat,
+            lng: stopLocations[index].lng,
+            address: stopLocations[index].address || ''
+          }
+        ])
+      );
+      setStops((prev) =>
+        prev.map((stop) =>
+          resolvedById.has(stop.id) && !stop.resolved ? { ...stop, resolved: resolvedById.get(stop.id) } : stop
+        )
+      );
+
+      const endLocation = !endPostal
+        ? null
+        : isLatLng(endResolved)
+          ? { ...endResolved, postalMismatch: false }
+          : await geocodeLocation(resolvedEndPostal);
       if (endPostal && !endLocation) {
         setErrors([`${t('geocodeFail')}: ${endPostal}`]);
         setIsOptimizing(false);
@@ -578,6 +847,9 @@ const App = () => {
   ]
     .filter(Boolean)
     .join(' ');
+  const installPlatform = getInstallPlatform();
+  const canInstallPrompt = Boolean(deferredInstallPrompt) && !isInstalled;
+  const shouldShowOnboarding = !isOnboardingDismissed && !routeData;
   const totalDistanceLabel = routeData ? formatDistance(routeData.totalDistance, t) : '--';
   const totalDurationLabel = routeData ? formatDuration(routeData.totalDuration, t) : '--';
 
@@ -589,7 +861,7 @@ const App = () => {
       <header className="app-header">
         <div className="app-brand">
           <span className="app-mark" aria-hidden="true">
-            <img src="/icon.png" alt="" className="app-logo" />
+            <img src="/icon-192.png" alt="" className="app-logo" />
           </span>
           <div className="app-title-block">
             <h1>{t('appTitle')}</h1>
@@ -603,11 +875,27 @@ const App = () => {
           </div>
           <button
             type="button"
+            className={isHelpOpen ? 'header-icon-button active' : 'header-icon-button'}
+            aria-label={t('help')}
+            aria-expanded={isHelpOpen}
+            title={t('help')}
+            onClick={() => {
+              setIsSettingsOpen(false);
+              setIsHelpOpen((current) => !current);
+            }}
+          >
+            <UiIcon name="help" />
+          </button>
+          <button
+            type="button"
             className={isSettingsOpen ? 'header-icon-button active' : 'header-icon-button'}
             aria-label={t('settings')}
             aria-expanded={isSettingsOpen}
             title={t('settings')}
-            onClick={() => setIsSettingsOpen((current) => !current)}
+            onClick={() => {
+              setIsHelpOpen(false);
+              setIsSettingsOpen((current) => !current);
+            }}
           >
             <UiIcon name="settings" />
           </button>
@@ -675,8 +963,29 @@ const App = () => {
         </section>
       )}
 
+      {isHelpOpen && (
+        <HelpPanel
+          canInstallPrompt={canInstallPrompt}
+          installPlatform={installPlatform}
+          isInstalled={isInstalled}
+          onClose={() => setIsHelpOpen(false)}
+          onInstall={handleInstall}
+          t={t}
+        />
+      )}
+
       <main className="app-main">
         <section className="planner-panel">
+          {shouldShowOnboarding && (
+            <OnboardingPrompt
+              isInstalled={isInstalled}
+              onDismiss={dismissOnboarding}
+              onInstall={handleInstall}
+              onOpenHelp={handleOpenHelp}
+              t={t}
+            />
+          )}
+
           <AddressAutocomplete
             inputClassName="start-location-input"
             wrapperClassName="start-location-field"
@@ -684,6 +993,7 @@ const App = () => {
             value={startPostal}
             savedLocations={savedLocations}
             onChange={handleStartChange}
+            onSelect={handleStartSelect}
             showUseCurrent
             onUseCurrent={handleUseCurrentLocation}
             isUsingCurrent={isLocating}
@@ -711,6 +1021,8 @@ const App = () => {
             stops={stops}
             savedLocations={savedLocations}
             onStopChange={handleStopChange}
+            onStopSelect={handleStopSelect}
+            resolveProgress={resolveProgress}
             onAddStop={handleAddStop}
             onRemoveStop={handleRemoveStop}
             onImportStops={handleImportStops}
@@ -725,6 +1037,7 @@ const App = () => {
             value={endPostal}
             savedLocations={savedLocations}
             onChange={handleEndChange}
+            onSelect={handleEndSelect}
             ariaLabel={t('endPostalLabel')}
             t={t}
           />

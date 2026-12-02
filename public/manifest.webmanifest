@@ -1,8 +1,12 @@
 {
+  "id": "/",
   "name": "Singapore Route Planner",
   "short_name": "SG Route",
+  "description": "Plan optimized delivery routes for Singapore postal codes and addresses.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui", "browser"],
   "background_color": "#eef3f1",
   "theme_color": "#17202a",
   "icons": [

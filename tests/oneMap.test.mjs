@@ -103,6 +103,7 @@ test('getRouteDetails calls the local route proxy instead of OneMap directly', a
       );
       assert.equal(calls.length, 1);
       assert.equal(details.totalDistance, 1800);
+      assert.equal(details.totalDuration, 360);
       assert.equal(details.isApproximate, false);
     }
   );

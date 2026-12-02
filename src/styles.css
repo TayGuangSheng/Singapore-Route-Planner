@@ -319,6 +319,8 @@ h3 {
 
 .settings-panel-header h2,
 .settings-section h3,
+.help-panel-header h2,
+.help-section h3,
 .card-title-row h2,
 .route-panel-header h2 {
   color: var(--ink);
@@ -346,12 +348,174 @@ h3 {
   border-bottom: 1px solid var(--line);
 }
 
+.help-panel {
+  position: absolute;
+  top: 76px;
+  right: 14px;
+  z-index: 35;
+  width: min(420px, calc(100% - 28px));
+  max-height: calc(100dvh - 92px);
+  overflow-y: auto;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-soft);
+}
+
+.help-panel::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  right: 64px;
+  width: 12px;
+  height: 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--line-strong);
+  border-left: 1px solid var(--line-strong);
+  transform: rotate(45deg);
+}
+
+.help-panel-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 54px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.help-section {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.help-section:last-child {
+  border-bottom: 0;
+}
+
+.help-section p {
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  line-height: 1.38;
+}
+
+.help-steps {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-left: 22px;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
+.help-steps li::marker {
+  color: var(--blue-dark);
+  font-weight: 800;
+}
+
+.install-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.install-button {
+  width: 100%;
+  min-height: 46px;
+  margin-top: 2px;
+}
+
+.install-note {
+  color: var(--muted) !important;
+  font-size: var(--text-xs) !important;
+  font-weight: 700;
+}
+
+.install-status {
+  padding: 9px 10px;
+  color: var(--green-dark) !important;
+  background: var(--green-soft);
+  border: 1px solid rgba(20, 120, 79, 0.22);
+  border-radius: var(--radius);
+  font-weight: 800;
+}
+
 .planner-panel {
   display: grid;
   gap: 10px;
   padding: 14px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
+}
+
+.onboarding-prompt {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px;
+  color: var(--ink);
+  background: var(--amber-soft);
+  border: 1px solid rgba(241, 184, 45, 0.42);
+  border-left: 4px solid var(--amber);
+  border-radius: var(--radius);
+}
+
+.onboarding-prompt-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid rgba(241, 184, 45, 0.42);
+  border-radius: var(--radius);
+}
+
+.onboarding-prompt-content {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.onboarding-prompt h2 {
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.onboarding-prompt p {
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  line-height: 1.3;
+}
+
+.onboarding-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.onboarding-prompt-actions .chip,
+.onboarding-prompt-actions .ghost-button {
+  min-height: 34px;
+}
+
+.onboarding-dismiss-button:hover {
+  color: var(--ink-soft);
+  background: #ffffff;
+  border-color: var(--line-strong);
 }
 
 input,
@@ -1337,6 +1501,17 @@ textarea:focus-visible {
     right: 10px;
     width: calc(100% - 20px);
     max-height: calc(100dvh - 84px);
+  }
+
+  .help-panel {
+    top: 72px;
+    right: 10px;
+    width: calc(100% - 20px);
+    max-height: calc(100dvh - 84px);
+  }
+
+  .help-panel::before {
+    right: 54px;
   }
 
   .planner-panel {

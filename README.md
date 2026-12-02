@@ -25,13 +25,13 @@ ONEMAP_EMAIL=YOUR_REGISTERED_ONEMAP_EMAIL
 ONEMAP_EMAIL_PASSWORD=YOUR_ONEMAP_PASSWORD
 ```
 
-3. Generate a server-side OneMap token:
+3. Optionally generate a server-side OneMap token:
 
 ```bash
 npm run onemap:token
 ```
 
-This writes `ONEMAP_API_TOKEN` to `.env`. OneMap tokens expire after 3 days, so rerun this command when the token expires. The token is used by the local `/api/onemap-route` proxy and is not exposed to browser code.
+This writes `ONEMAP_API_TOKEN` to `.env` and is useful for validating your credentials. The `/api/onemap-route` proxy can also refresh expired tokens automatically from `ONEMAP_EMAIL` and `ONEMAP_EMAIL_PASSWORD`, so the token is kept server-side and is not exposed to browser code.
 
 4. Start the dev server:
 
@@ -80,7 +80,7 @@ If Gradle cannot find the Android SDK, set `ANDROID_HOME` or create `android/loc
 - Exact drive route legs are requested through `/api/onemap-route`, which keeps the OneMap route token server-side.
 - If OneMap drive routing is unavailable, the app falls back to approximate straight-line-based distance/time estimates so route planning still works.
 - Do not put OneMap credentials in `VITE_*` variables. `VITE_*` values are public in browser builds.
-- The app limits to 20 stops and enables optimization when you enter a start plus at least 1 stop or an end location.
+- The app limits to 50 stops and enables optimization when you enter a start plus at least 1 stop or an end location.
 - Navigation buttons open Google Maps or Waze directly via deep links.
 - Drivers can save named common locations (for example `Home`, `Work`) and reuse them for Start/End; saved entries persist in browser storage.
 - Web builds do not show AdMob because Google AdMob is a native mobile ads SDK. Use AdSense or another web ad product if you need ads on the hosted browser URL.

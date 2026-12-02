@@ -8,6 +8,8 @@ const StopInputs = ({
   stops,
   savedLocations,
   onStopChange,
+  onStopSelect,
+  resolveProgress,
   onAddStop,
   onRemoveStop,
   onImportStops,
@@ -115,6 +117,12 @@ const StopInputs = ({
         </section>
       )}
 
+      {resolveProgress && (
+        <div className="bulk-stops-meta" aria-live="polite">
+          <span>{formatText("resolvingStops", resolveProgress)}</span>
+        </div>
+      )}
+
       <div className="stop-inputs">
         {stops.map((stop, index) => (
           <div className="stop-input" key={stop.id}>
@@ -125,6 +133,7 @@ const StopInputs = ({
               value={stop.postal}
               savedLocations={savedLocations}
               onChange={(value) => onStopChange(stop.id, value)}
+              onSelect={(suggestion) => onStopSelect?.(stop.id, suggestion)}
               t={t}
             />
             <button

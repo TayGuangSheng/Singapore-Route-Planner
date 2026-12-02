@@ -72,13 +72,14 @@ const AddressAutocomplete = ({
   const [isLoading, setIsLoading] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const requestIdRef = useRef(0);
+  const hasTypedRef = useRef(false);
 
   useEffect(() => {
     const query = value.trim();
     requestIdRef.current += 1;
     const requestId = requestIdRef.current;
 
-    if (query.length < MIN_QUERY_LENGTH) {
+    if (!hasTypedRef.current || query.length < MIN_QUERY_LENGTH) {
       setSuggestions([]);
       setIsLoading(false);
       setActiveIndex(-1);
@@ -107,6 +108,7 @@ const AddressAutocomplete = ({
   }, [savedLocations, value]);
 
   const handleSelect = (suggestion) => {
+    hasTypedRef.current = false;
     onChange(suggestion.value);
     onSelect?.(suggestion);
     setIsOpen(false);
@@ -146,7 +148,10 @@ const AddressAutocomplete = ({
           aria-autocomplete="list"
           aria-expanded={isOpen}
           value={value}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={(event) => {
+            hasTypedRef.current = true;
+            onChange(event.target.value);
+          }}
           onFocus={() => {
             if (suggestions.length) {
               setIsOpen(true);

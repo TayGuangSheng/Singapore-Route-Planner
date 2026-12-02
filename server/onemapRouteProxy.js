@@ -2,6 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const ONEMAP_ROUTE_URL = 'https://www.onemap.gov.sg/api/public/routingsvc/route';
+const ONEMAP_TOKEN_URL = 'https://www.onemap.gov.sg/api/auth/post/getToken';
+const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+
+let cachedToken = '';
+let cachedTokenExpiryMs = 0;
+let pendingTokenRefresh = null;
 
 const parseEnvFile = () => {
   const envPath = path.resolve(process.cwd(), '.env');
@@ -22,15 +28,98 @@ const parseEnvFile = () => {
     }, {});
 };
 
-const getOneMapToken = () => {
+const parseExpiryMs = (value) => {
+  const timestamp = Number(value);
+  if (!Number.isFinite(timestamp) || timestamp <= 0) {
+    return 0;
+  }
+  return timestamp * 1000;
+};
+
+const getOneMapConfig = () => {
   const envFile = parseEnvFile();
-  return (
-    process.env.ONEMAP_API_TOKEN ||
-    process.env.VITE_ONEMAP_API_TOKEN ||
-    envFile.ONEMAP_API_TOKEN ||
-    envFile.VITE_ONEMAP_API_TOKEN ||
-    ''
-  );
+  return {
+    token:
+      process.env.ONEMAP_API_TOKEN ||
+      envFile.ONEMAP_API_TOKEN ||
+      process.env.VITE_ONEMAP_API_TOKEN ||
+      envFile.VITE_ONEMAP_API_TOKEN ||
+      '',
+    expiryMs: parseExpiryMs(process.env.ONEMAP_TOKEN_EXPIRY || envFile.ONEMAP_TOKEN_EXPIRY),
+    email: process.env.ONEMAP_EMAIL || envFile.ONEMAP_EMAIL || '',
+    password: process.env.ONEMAP_EMAIL_PASSWORD || envFile.ONEMAP_EMAIL_PASSWORD || ''
+  };
+};
+
+const isTokenFresh = (token, expiryMs = 0) =>
+  Boolean(token) && (!expiryMs || expiryMs - TOKEN_EXPIRY_BUFFER_MS > Date.now());
+
+const refreshOneMapToken = async ({ email, password }) => {
+  if (!email || !password) {
+    const error = new Error('ONEMAP_TOKEN_MISSING');
+    error.statusCode = 503;
+    throw error;
+  }
+
+  if (!pendingTokenRefresh) {
+    pendingTokenRefresh = fetch(ONEMAP_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ email, password })
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          const error = new Error(`ONEMAP_TOKEN_${response.status}`);
+          error.statusCode = response.status;
+          throw error;
+        }
+
+        const data = await response.json();
+        if (!data?.access_token) {
+          const error = new Error('ONEMAP_TOKEN_INVALID_RESPONSE');
+          error.statusCode = 502;
+          throw error;
+        }
+
+        cachedToken = data.access_token;
+        cachedTokenExpiryMs = parseExpiryMs(data.expiry_timestamp);
+        return cachedToken;
+      })
+      .finally(() => {
+        pendingTokenRefresh = null;
+      });
+  }
+
+  return pendingTokenRefresh;
+};
+
+const getOneMapToken = async ({ forceRefresh = false } = {}) => {
+  if (!forceRefresh && isTokenFresh(cachedToken, cachedTokenExpiryMs)) {
+    return cachedToken;
+  }
+
+  const config = getOneMapConfig();
+  if (!forceRefresh && isTokenFresh(config.token, config.expiryMs)) {
+    cachedToken = config.token;
+    cachedTokenExpiryMs = config.expiryMs;
+    return cachedToken;
+  }
+
+  if (config.email && config.password) {
+    return refreshOneMapToken(config);
+  }
+
+  if (config.token) {
+    cachedToken = config.token;
+    cachedTokenExpiryMs = config.expiryMs;
+    return cachedToken;
+  }
+
+  const error = new Error('ONEMAP_TOKEN_MISSING');
+  error.statusCode = 503;
+  throw error;
 };
 
 const isValidPoint = (point) =>
@@ -58,13 +147,7 @@ const sendJson = (res, statusCode, payload) => {
   res.end(JSON.stringify(payload));
 };
 
-export const fetchOneMapDriveRoute = async ({ origin, destination, token = getOneMapToken() }) => {
-  if (!token) {
-    const error = new Error('ONEMAP_TOKEN_MISSING');
-    error.statusCode = 503;
-    throw error;
-  }
-
+const requestOneMapDriveRoute = async ({ origin, destination, token }) => {
   if (!isValidPoint(origin) || !isValidPoint(destination)) {
     const error = new Error('INVALID_ROUTE_POINTS');
     error.statusCode = 400;
@@ -80,6 +163,18 @@ export const fetchOneMapDriveRoute = async ({ origin, destination, token = getOn
   const response = await fetch(`${ONEMAP_ROUTE_URL}?${params.toString()}`, {
     headers: { Authorization: token }
   });
+
+  return response;
+};
+
+export const fetchOneMapDriveRoute = async ({ origin, destination, token } = {}) => {
+  let authToken = token || (await getOneMapToken());
+  let response = await requestOneMapDriveRoute({ origin, destination, token: authToken });
+
+  if (!token && response.status === 401) {
+    authToken = await getOneMapToken({ forceRefresh: true });
+    response = await requestOneMapDriveRoute({ origin, destination, token: authToken });
+  }
 
   if (!response.ok) {
     const error = new Error(`ONEMAP_ROUTING_${response.status}`);

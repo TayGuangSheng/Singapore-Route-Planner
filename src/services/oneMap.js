@@ -5,6 +5,20 @@ const DEFAULT_AVERAGE_SPEED_KMH = 30;
 const SEARCH_RETRY_DELAYS_MS = [350, 900, 1800];
 const searchResultCache = new Map();
 const pendingSearchRequests = new Map();
+
+export const mapWithConcurrency = async (items, limit, mapper) => {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await mapper(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+};
 const KNOWN_POSTAL_LOCATIONS = {
   "079903": {
     lat: 1.27588674266836,
@@ -596,9 +610,11 @@ export const getRouteDetails = async (origin, orderedStops, endLocation, options
     let totalDistance = 0;
     let totalDuration = 0;
     const path = [];
+    const legs = await mapWithConcurrency(points.slice(0, -1), 6, (point, index) =>
+      fetchDriveRouteLeg(point, points[index + 1])
+    );
 
-    for (let index = 0; index < points.length - 1; index += 1) {
-      const data = await fetchDriveRouteLeg(points[index], points[index + 1]);
+    legs.forEach((data, index) => {
       const summary = data?.route_summary || {};
       totalDistance += Number(summary.total_distance) || 0;
       totalDuration += Number(summary.total_time) || 0;
@@ -609,12 +625,12 @@ export const getRouteDetails = async (origin, orderedStops, endLocation, options
       } else {
         path.push(points[index], points[index + 1]);
       }
-    }
+    });
 
     return {
       path,
       totalDistance,
-      totalDuration: getDurationFromDistance(totalDistance, options.averageSpeedKmh) || totalDuration,
+      totalDuration: totalDuration || getDurationFromDistance(totalDistance, options.averageSpeedKmh),
       isApproximate: false
     };
   } catch (error) {
