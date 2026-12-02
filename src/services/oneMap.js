@@ -1,5 +1,6 @@
 const ONEMAP_SEARCH_URL = "https://www.onemap.gov.sg/api/common/elastic/search";
 const ONEMAP_ROUTE_PROXY_URL = import.meta.env?.VITE_ONEMAP_ROUTE_PROXY_URL || "/api/onemap-route";
+const ONEMAP_SEARCH_PROXY_URL = import.meta.env?.VITE_ONEMAP_SEARCH_PROXY_URL || "/api/onemap-search";
 const FALLBACK_ROUTE_DISTANCE_FACTOR = 1.35;
 const DEFAULT_AVERAGE_SPEED_KMH = 30;
 const SEARCH_RETRY_DELAYS_MS = [350, 900, 1800];
@@ -238,21 +239,36 @@ const fetchOneMapSearchUncached = async (query) => {
     getAddrDetails: "Y",
     pageNum: "1"
   });
-  const url = `${ONEMAP_SEARCH_URL}?${params.toString()}`;
+  const urls = [
+    `${ONEMAP_SEARCH_PROXY_URL}?${params.toString()}`,
+    `${ONEMAP_SEARCH_URL}?${params.toString()}`
+  ];
+  let urlIndex = 0;
 
   for (let attempt = 0; attempt <= SEARCH_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
-      const response = await fetch(url);
+      const response = await fetch(urls[urlIndex]);
       if (response.ok) {
         const data = await response.json();
         return Array.isArray(data?.results) ? data.results : [];
       }
 
+      // Proxy missing or misconfigured: fall back to calling OneMap directly.
+      if (urlIndex === 0 && (response.status === 404 || response.status === 405 || response.status === 503)) {
+        urlIndex = 1;
+        attempt -= 1;
+        continue;
+      }
       const canRetry = response.status === 429 || response.status >= 500;
       if (!canRetry || attempt === SEARCH_RETRY_DELAYS_MS.length) {
         return null;
       }
     } catch (error) {
+      if (urlIndex === 0) {
+        urlIndex = 1;
+        attempt -= 1;
+        continue;
+      }
       if (attempt === SEARCH_RETRY_DELAYS_MS.length) {
         return null;
       }

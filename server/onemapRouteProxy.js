@@ -203,3 +203,53 @@ export const handleOneMapRouteRequest = async (req, res) => {
     sendJson(res, statusCode, { error: error.message || 'ONEMAP_ROUTE_PROXY_FAILED' });
   }
 };
+
+const ONEMAP_SEARCH_URL = 'https://www.onemap.gov.sg/api/common/elastic/search';
+
+const requestOneMapSearch = (searchVal, pageNum, token) => {
+  const params = new URLSearchParams({
+    searchVal,
+    returnGeom: 'Y',
+    getAddrDetails: 'Y',
+    pageNum: String(pageNum || 1)
+  });
+  return fetch(`${ONEMAP_SEARCH_URL}?${params.toString()}`, {
+    headers: token ? { Authorization: token } : {}
+  });
+};
+
+export const fetchOneMapSearch = async (searchVal, pageNum = 1) => {
+  let token = await getOneMapToken();
+  let response = await requestOneMapSearch(searchVal, pageNum, token);
+  if (response.status === 401) {
+    token = await getOneMapToken({ forceRefresh: true });
+    response = await requestOneMapSearch(searchVal, pageNum, token);
+  }
+  if (!response.ok) {
+    const error = new Error(`ONEMAP_SEARCH_${response.status}`);
+    error.statusCode = response.status;
+    throw error;
+  }
+  return response.json();
+};
+
+export const handleOneMapSearchRequest = async (req, res) => {
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+    return;
+  }
+
+  try {
+    const url = new URL(req.url || '', 'http://localhost');
+    const searchVal = (url.searchParams.get('searchVal') || '').trim().slice(0, 200);
+    if (!searchVal) {
+      sendJson(res, 400, { error: 'MISSING_SEARCH_VALUE' });
+      return;
+    }
+    const data = await fetchOneMapSearch(searchVal, url.searchParams.get('pageNum') || 1);
+    sendJson(res, 200, data);
+  } catch (error) {
+    const statusCode = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500;
+    sendJson(res, statusCode, { error: error.message || 'ONEMAP_SEARCH_PROXY_FAILED' });
+  }
+};
